@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from mnemory.cache import TTLCache
@@ -640,6 +640,7 @@ class MemoryService:
         session_timezone: str | None = None,
         labels: dict[str, Any] | None = None,
         _trusted: bool = False,
+        _client_request: bool = False,
         _memory_id: str | None = None,
         _revision_metadata: dict[str, Any] | None = None,
         _source_kind: str | None = None,
@@ -678,9 +679,15 @@ class MemoryService:
             _trusted: Internal-only flag for trusted server-side callers
                   (consolidation, fsck). Allows infer=False with
                   role="assistant". Never exposed in MCP tools or REST API.
+            _client_request: Set by REST and MCP adapters, never by the caller.
+                  Apply client inference settings and report the effective mode.
 
         Returns dict with "results" key containing list of memory actions.
         """
+        if _client_request and not infer and not self._config.memory.allow_client_infer:
+            logger.debug("Overriding infer=False to True (ALLOW_CLIENT_INFER=False)")
+            infer = True
+
         # Validate inputs
         if role not in ("user", "assistant"):
             raise ValueError("role must be 'user' or 'assistant'")
@@ -691,11 +698,17 @@ class MemoryService:
         if role == "assistant" and not agent_id:
             raise ValueError("agent_id is required when role='assistant'")
 
-        # Agent identity memories must go through LLM extraction to prevent
-        # direct injection of arbitrary instructions as agent personality.
-        # Trusted internal callers (consolidation service) may bypass this
-        # because their content has already been through LLM processing.
-        if role == "assistant" and not infer and not _trusted:
+        # Keep direct writes to agent identity off by default to mitigate
+        # persistent prompt injection. The client opt-in only affects this
+        # guard and cannot undo the inference override above.
+        if (
+            role == "assistant"
+            and not infer
+            and not (
+                _trusted
+                or (_client_request and self._config.memory.allow_assistant_verbatim)
+            )
+        ):
             raise ValueError(
                 "infer=False is not allowed for role='assistant'. "
                 "Agent identity memories must go through fact extraction "
@@ -803,6 +816,8 @@ class MemoryService:
         self._core_cache.invalidate_prefix(user_id)
         self._category_cache.invalidate(user_id)
 
+        if _client_request and not result.get("error"):
+            return {**result, "infer": infer}
         return result
 
     def remember(
@@ -3974,13 +3989,27 @@ class MemoryService:
             ):
                 date_start = date_range.get("start")
                 date_end = date_range.get("end")
+                # Small models may emit other formats (e.g. "17/11/2026").
+                # The range is only a candidate hint, so drop it instead of
+                # failing the whole search.
+                try:
+                    for value in (date_start, date_end):
+                        if value:
+                            date.fromisoformat(value)
+                except (TypeError, ValueError):
+                    logger.warning(
+                        "find_memories: ignoring invalid generated date range %r to %r",
+                        date_start,
+                        date_end,
+                    )
+                    date_start = date_end = None
             else:
                 logger.warning(
                     "find_memories: ignoring ungrounded generated date range"
                 )
             if date_start or date_end:
                 logger.info(
-                    "find_memories: date range filter: %s to %s",
+                    "find_memories: date range candidates: %s to %s",
                     date_start,
                     date_end,
                 )
@@ -4039,34 +4068,46 @@ class MemoryService:
 
         t_embed = time.monotonic() - t_step
 
-        # Step 3: Run all queries through search in parallel, collect results
+        # Step 3: Run all queries through search in parallel, collect results.
+        # A generated date range only adds candidates from that period; it
+        # never removes undated or out-of-range memories. The reranker judges
+        # temporal relevance, so a wrong generated range cannot hide matches.
         t_step = time.monotonic()
         per_query_limit = limit * 2
         merged_by_id: dict[str, dict] = {}
+        in_range_ids: set[str] = set()
+        date_scopes: list[tuple[str | None, str | None]] = [(None, None)]
+        if date_start or date_end:
+            date_scopes.append((date_start, date_end))
 
-        with ThreadPoolExecutor(max_workers=len(valid_queries)) as pool:
+        search_count = len(valid_queries) * len(date_scopes)
+        with ThreadPoolExecutor(max_workers=search_count) as pool:
             futures = [
-                pool.submit(
-                    self._run_find_search,
-                    q,
-                    qvec,
-                    svec,
-                    user_id=user_id,
-                    owner_id=owner_id,
-                    session_agent_id=session_agent_id,
-                    agent_id=agent_id,
-                    memory_type=memory_type,
-                    categories=categories,
-                    role=role,
-                    limit=per_query_limit,
-                    include_decayed=include_decayed,
-                    date_start=date_start,
-                    date_end=date_end,
-                    labels=labels,
+                (
+                    scope_start is not None or scope_end is not None,
+                    pool.submit(
+                        self._run_find_search,
+                        q,
+                        qvec,
+                        svec,
+                        user_id=user_id,
+                        owner_id=owner_id,
+                        session_agent_id=session_agent_id,
+                        agent_id=agent_id,
+                        memory_type=memory_type,
+                        categories=categories,
+                        role=role,
+                        limit=per_query_limit,
+                        include_decayed=include_decayed,
+                        date_start=scope_start,
+                        date_end=scope_end,
+                        labels=labels,
+                    ),
                 )
                 for q, qvec, svec in zip(valid_queries, query_vectors, sparse_vectors)
+                for scope_start, scope_end in date_scopes
             ]
-            for future in futures:
+            for in_range, future in futures:
                 try:
                     results = future.result()
                 except Exception as exc:
@@ -4079,13 +4120,24 @@ class MemoryService:
                     mid = mem.get("id")
                     if not mid:
                         continue
+                    if in_range:
+                        in_range_ids.add(mid)
                     existing = merged_by_id.get(mid)
                     if existing is None:
                         merged_by_id[mid] = mem
                     elif mem.get("score", 0) > existing.get("score", 0):
                         existing["score"] = mem["score"]
 
-        merged = list(merged_by_id.values())
+        merged = sorted(
+            merged_by_id.values(), key=lambda m: m.get("score", 0), reverse=True
+        )
+        # Reserve the first `limit` places for in-range memories, so the
+        # pre-rerank cut cannot drop candidates that only the date-scoped
+        # search retrieved. The rest stay in score order, so a wrong range
+        # cannot crowd out the best unscoped matches either.
+        reserved = [m for m in merged if m["id"] in in_range_ids][:limit]
+        reserved_ids = {m["id"] for m in reserved}
+        merged = reserved + [m for m in merged if m["id"] not in reserved_ids]
 
         t_search = time.monotonic() - t_step
 
@@ -4138,8 +4190,7 @@ class MemoryService:
             }
 
         # Step 5: Pre-filter to top candidates before reranking (performance)
-        # Sort by vector score and take top limit*3 to reduce LLM payload
-        merged.sort(key=lambda m: m.get("score", 0), reverse=True)
+        # Take the top limit*3 to reduce LLM payload
         rerank_candidates = merged[: limit * 3]
         pre_filtered = len(merged) - len(rerank_candidates)
 
