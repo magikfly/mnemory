@@ -21,16 +21,16 @@ releases stale while telling the reader to update it.
 
 - Base: upstream tag `v1.17.0` (merged 2026-12-07 as `4fc2b99`). Bases v1.15.1 / v1.15.2 /
   v1.15.3 / v1.16.0 remain ancestors of this branch.
-- Delta vs `v1.17.0`, `mnemory/` only — **15 files, 3137 insertions / 133 deletions**:
+- Delta vs `v1.17.0`, `mnemory/` only — **15 files, 3201 insertions / 134 deletions**:
   `api/fsck.py`, `api/memories.py`, `api/schemas.py`, `categories.py`, `config.py`,
   `consolidation.py`, `fsck.py`, `llm.py`, `logsink.py`, `maintenance.py`, `memory.py`,
   `output_guards.py`, `prompts.py`, `server.py`, `storage/vector.py`.
-- Whole-branch delta including `deploy/`, `docs/`, `tests/` and `benchmarks/`: 54 files,
-  14218 insertions / 157 deletions. Re-measure both with `git diff --stat v1.17.0..mn-deployed`.
-- **Authoritative diff: `deploy/deployed-vs-v1.17.0.diff`** (4320 lines) — applies clean on a
+- Whole-branch delta including `deploy/`, `docs/`, `tests/` and `benchmarks/`: 56 files,
+  ~18.9k insertions / 160 deletions. Re-measure both with `git diff --stat v1.17.0..mn-deployed`.
+- **Authoritative diff: `deploy/deployed-vs-v1.17.0.diff`** (~4400 lines) — applies clean on a
   pristine `v1.17.0` checkout and the result is byte-identical by md5 across all 61 files under
-  `mnemory/`. Regenerate after any delta change with `git diff v1.17.0..HEAD -- mnemory/` and
-  re-run that md5 walk before trusting it.
+  `mnemory/`. Last regenerated and re-proven 2026-12-07 at `a373eeb`. After any delta change,
+  regenerate with `git diff v1.17.0..HEAD -- mnemory/` and re-run that md5 walk before trusting it.
 - `deploy/deployed-vs-v1.15.1.diff`, `deploy/deployed-vs-v1.15.0.diff` and
   `deploy/local-patches.diff` are **historical** — they describe pre-merge trees and will not
   apply to the current base.
@@ -137,25 +137,29 @@ that drop or rename a parameter the provider rejects (issue #24 is the dedup hal
 
 **Conflict 1 — `llm.py generate(max_tokens=...)`.** Upstream replaced the hard-coded `16384`
 default with `int | None = None`, resolved to `config.max_tokens` (`LLM_MAX_TOKENS`, default
-16384), and routed all call sites through that value. The fork's 2026-10-07 ceiling therefore
-moved into `config.py`: the `LLM_MAX_TOKENS` **default here is 12288**, not upstream's 16384.
-Same llama.cpp KV-pool arithmetic as §1, now sitting on upstream's own knob — set
-`LLM_MAX_TOKENS` to override per deployment.
+16384), and routed the generic call sites through that value. The merge first moved the fork's
+2026-10-07 ceiling into the `config.py` default; §7 corrected that split — `config.py` keeps
+upstream's `16384` and the image carries `ENV LLM_MAX_TOKENS=12288` in `deploy/Dockerfile.image`,
+because 12288 is a property of one llama.cpp profile rather than of this codebase. Same KV-pool
+arithmetic as §1.
 
 **Conflict 2 — `prompts.py parse_dedup_response()`.** Upstream forgives a stray `target_id` on
 SKIP and backfills empty SKIP text from the Stage-1 fact, but still returns `[], set()` for an
-**ADD that carries `target_id`**. That reject is fatal on this fork: `DEDUP_SCHEMA` requires the
-field on every decision (§2), so nearly every ADD would carry one and the whole remember batch
-fails closed — the exact 291-hits failure the 2026-10-30 LOCAL-PATCH removed. Resolution keeps the
-fork's lax gate (ADD and SKIP both drop the stray target and keep the decision) and the fork's
-all-action text backfill, which is a superset of upstream's SKIP-only version.
+**ADD that carries `target_id`**. The justification written here at merge time — that
+`DEDUP_SCHEMA` requires the field on every decision, so nearly every ADD carries one — was
+**wrong and is retracted**: the schema types `target_id` as `[string, null]` and prescribes
+`null` for ADD, so conforming output never trips upstream's reject. What does hold is empirical:
+the 4B extractor disobeys often enough to have logged 291 fail-closed hits in a week, and
+upstream's reject discards the entire reply. The resolution committed at `4fc2b99` kept the
+fork's lenient branch; §7 replaces it.
 
-**Diverging test contract.** Upstream added `test_dedup_parser_rejects_add_with_target`, asserting
-the reject this fork deliberately removed. It is renamed here to
-`test_dedup_parser_forgives_add_with_target` and asserts the fork's behaviour. If it fails after a
-future upstream merge, upstream has re-tightened it — re-read this note before adopting theirs.
+**Diverging test contract.** Upstream added `test_dedup_parser_rejects_add_with_target`,
+asserting the reject this fork does not implement. It was renamed on the merge; §7 renamed it
+again to `test_dedup_sole_stray_add_falls_back_rather_than_failing_closed`, with
+`test_dedup_stray_target_does_not_cost_the_batch` beside it. If either fails after a future
+upstream merge, upstream has re-tightened this path — re-read §6 and §7 before adopting theirs.
 `test_llm.py::test_fixes_parameter_named_in_reasoning_model_error` asserted a literal `16384`; it
-now asserts `LLMConfig().max_tokens` so it tracks the rename, not the fork's number.
+now asserts `LLMConfig().max_tokens`, which is upstream's value again.
 
 **Qualification** (OpenTerminal container, Python 3.12, embedded Qdrant, non-E2E):
 `5 failed, 2018 passed, 20 skipped, 80 deselected`. Pre-merge `mn-deployed` in the same container:
@@ -164,6 +168,52 @@ nothing regressed. The five are the four listed under §5 plus
 `test_trusted_semantic::test_two_instances_serialize_distinct_paraphrases`, which also fails on
 pre-merge `mn-deployed` here: it needs the sparse-embedding model the deployed image carries and
 this container does not (`Sparse embedding failed` in the captured log). Environment, not code.
+
+### 7. Post-merge review — 2026-12-07 (commit `a373eeb`)
+
+An independent review of `4fc2b99` by Claude Code 2.1.337 (`claude -p`, Claude Pro account, run
+against a throwaway worktree containing only this repo; the brief told it to distrust §6 and the
+commit messages and judge the code). Verdict: merge mechanics sound, nothing lost from either
+side. It then turned up four real problems, all in how this fork wires or explains its own choices.
+
+- **fsck pass ceilings ignored `LLM_MAX_TOKENS`.** `_FSCK_MAX_TOKENS`,
+  `_FSCK_DEDUP_MAX_TOKENS` and `_FSCK_METADATA_MAX_TOKENS` were passed verbatim, so the knob
+  upstream added in v1.17.0 for exactly this purpose never reached them. `fsck._clamped(hard_cap,
+  configured)` now lets an operator shrink a pass ceiling and never inflate it. Values are
+  unchanged at the default, so this is behaviour-neutral today. The `test_fsck` fixture had to
+  carry a real `config.llm.max_tokens` rather than a bare `MagicMock` — 33 tests failed on the
+  comparison before that was fixed.
+- **A stray-target ADD is no longer silently accepted, and it is not simply rejected either.**
+  Straight rejection would leave a reply with nothing decided when that ADD is the only decision,
+  and `memory.py` fails the whole remember call closed in that case — the 2026-10-30 outage this
+  parser was loosened for. `tests/test_dedup_budget.py::TestStrayTargetTolerance` is what caught
+  that; it is a guard worth keeping. The parser now *defers* the decision (keeps the fact out of
+  `decided_indices` so `config.memory.dedup_undecided` handles the ambiguity, default `add`) and
+  falls back to storing plain ADDs only when every decision in the reply was malformed this way.
+  Strictly between upstream and the previous fork behaviour, and it cannot lose a batch on this
+  one field.
+- **The 12288 ceiling moved from code to image** — `config.py` restored to upstream's `16384`,
+  `deploy/Dockerfile.image` sets `ENV LLM_MAX_TOKENS=12288`. See Conflict 1 in §6.
+- **`salvage_json_objects()` could anchor inside reasoning.** `_clean_response` strips only a
+  *leading* DeepSeek-style reasoning block, so a reply that puts prose before its reasoning leaves
+  a key named inside that reasoning visible to the array search. Salvage now works on the tail
+  after the last block, matching what the non-salvage parse path already did. Regression guard:
+  `tests/test_llm.py::TestSalvageReasoningBlocks`.
+- **Three claims the code contradicts were removed** from comments: that every `generate()` caller
+  passes the ceiling explicitly (fsck does not), that consolidation carries an 8192 ceiling (it has
+  no explicit ceiling and that number appears nowhere in the tree), and the `DEDUP_SCHEMA` claim
+  retracted in §6.
+
+Reviewer limits, so this section is read correctly: it could not run the suite — `pytest` required
+approval that `-p` mode cannot grant — so its runtime claims were code-only, and it was pointed at
+`4fc2b99`, which predates the docs commit, so its "DEPLOYED.md is stale" finding was an artifact of
+my setup rather than a defect. Everything above was re-verified locally.
+
+**Qualification** (same container, non-E2E): `5 failed, 2021 passed, 20 skipped, 80 deselected` —
+the same FAILED list as §6 plus three new tests. `deploy/deployed-vs-v1.17.0.diff` regenerated and
+re-proven byte-identical across all 61 files under `mnemory/`. `ruff check` on the touched files
+reports the same four findings as its own baseline; no new lint debt.
+
 ## Build + deploy
 
 `deploy/Dockerfile` is the deployed overlay (`FROM mnemory:base`, `COPY mnemory/`,
