@@ -19,19 +19,21 @@ releases stale while telling the reader to update it.
 
 ## Current delta
 
-- Base: upstream tag `v1.15.2` (an ancestor of this branch, merged as `9b251aa`). Branch tip `81e5e48`.
-- Delta vs `v1.15.2`, `mnemory/` only — **15 files, 3133 insertions / 126 deletions**:
+- Base: upstream tag `v1.17.0` (merged 2026-12-07 as `4fc2b99`). Bases v1.15.1 / v1.15.2 /
+  v1.15.3 / v1.16.0 remain ancestors of this branch.
+- Delta vs `v1.17.0`, `mnemory/` only — **15 files, 3137 insertions / 133 deletions**:
   `api/fsck.py`, `api/memories.py`, `api/schemas.py`, `categories.py`, `config.py`,
   `consolidation.py`, `fsck.py`, `llm.py`, `logsink.py`, `maintenance.py`, `memory.py`,
   `output_guards.py`, `prompts.py`, `server.py`, `storage/vector.py`.
-- Whole-branch delta including `deploy/`, `docs/`, `tests/` and `benchmarks/`: 52 files, 14084
-  insertions. Re-measure both with `git diff --stat v1.15.2..mn-deployed`.
-- **Authoritative diff: `deploy/deployed-vs-v1.15.1.diff`** — applies clean on a pristine
-  `v1.15.1` checkout, result verified byte-identical by md5 across its 11 files, all modules
-  compile. **No diff against `v1.15.2` exists yet; generate one at the next upstream merge** and
-  re-run the md5 parity check before trusting it.
-- `deploy/deployed-vs-v1.15.0.diff` and `deploy/local-patches.diff` are **historical** — they
-  describe pre-merge trees and will not apply to the current base.
+- Whole-branch delta including `deploy/`, `docs/`, `tests/` and `benchmarks/`: 54 files,
+  14218 insertions / 157 deletions. Re-measure both with `git diff --stat v1.17.0..mn-deployed`.
+- **Authoritative diff: `deploy/deployed-vs-v1.17.0.diff`** (4320 lines) — applies clean on a
+  pristine `v1.17.0` checkout and the result is byte-identical by md5 across all 61 files under
+  `mnemory/`. Regenerate after any delta change with `git diff v1.17.0..HEAD -- mnemory/` and
+  re-run that md5 walk before trusting it.
+- `deploy/deployed-vs-v1.15.1.diff`, `deploy/deployed-vs-v1.15.0.diff` and
+  `deploy/local-patches.diff` are **historical** — they describe pre-merge trees and will not
+  apply to the current base.
 
 ## What each patch does
 
@@ -121,6 +123,47 @@ parent — none were introduced here:
   embedded-vs-server Qdrant float32 threshold semantics; upstream qualified against server Qdrant.
 Zero merge-induced regressions.
 
+### 6. Merge notes — upstream v1.16.0 + v1.17.0 (merged 2026-12-07, commit `4fc2b99`)
+
+Upstream shipped v1.16.0 and v1.17.0 while this branch sat on v1.15.3; CI merged
+v1.16.0 on 2026-11-22 (`9410138`) and then refused v1.17.0 twice a day since. The nightly merge step refused both runs (47723059687, 47732639593)
+and kept serving the last good image — the designed behaviour, not an outage.
+
+What upstream brought: **v1.16.0** opt-in verbatim assistant memories, and `find_memories` no
+longer hides memories behind an unparseable generated date range (issue #21 follow-up).
+**v1.17.0** first-class support for self-hosted open-weight servers (vLLM / Ollama / llama.cpp /
+LM Studio / TEI): a `LLM_MAX_TOKENS` config knob, `extra_body` pass-through, and adaptive retries
+that drop or rename a parameter the provider rejects (issue #24 is the dedup half).
+
+**Conflict 1 — `llm.py generate(max_tokens=...)`.** Upstream replaced the hard-coded `16384`
+default with `int | None = None`, resolved to `config.max_tokens` (`LLM_MAX_TOKENS`, default
+16384), and routed all call sites through that value. The fork's 2026-10-07 ceiling therefore
+moved into `config.py`: the `LLM_MAX_TOKENS` **default here is 12288**, not upstream's 16384.
+Same llama.cpp KV-pool arithmetic as §1, now sitting on upstream's own knob — set
+`LLM_MAX_TOKENS` to override per deployment.
+
+**Conflict 2 — `prompts.py parse_dedup_response()`.** Upstream forgives a stray `target_id` on
+SKIP and backfills empty SKIP text from the Stage-1 fact, but still returns `[], set()` for an
+**ADD that carries `target_id`**. That reject is fatal on this fork: `DEDUP_SCHEMA` requires the
+field on every decision (§2), so nearly every ADD would carry one and the whole remember batch
+fails closed — the exact 291-hits failure the 2026-10-30 LOCAL-PATCH removed. Resolution keeps the
+fork's lax gate (ADD and SKIP both drop the stray target and keep the decision) and the fork's
+all-action text backfill, which is a superset of upstream's SKIP-only version.
+
+**Diverging test contract.** Upstream added `test_dedup_parser_rejects_add_with_target`, asserting
+the reject this fork deliberately removed. It is renamed here to
+`test_dedup_parser_forgives_add_with_target` and asserts the fork's behaviour. If it fails after a
+future upstream merge, upstream has re-tightened it — re-read this note before adopting theirs.
+`test_llm.py::test_fixes_parameter_named_in_reasoning_model_error` asserted a literal `16384`; it
+now asserts `LLMConfig().max_tokens` so it tracks the rename, not the fork's number.
+
+**Qualification** (OpenTerminal container, Python 3.12, embedded Qdrant, non-E2E):
+`5 failed, 2018 passed, 20 skipped, 80 deselected`. Pre-merge `mn-deployed` in the same container:
+`5 failed, 1929 passed` with an **identical FAILED list** — the 89 new upstream tests all pass and
+nothing regressed. The five are the four listed under §5 plus
+`test_trusted_semantic::test_two_instances_serialize_distinct_paraphrases`, which also fails on
+pre-merge `mn-deployed` here: it needs the sparse-embedding model the deployed image carries and
+this container does not (`Sparse embedding failed` in the captured log). Environment, not code.
 ## Build + deploy
 
 `deploy/Dockerfile` is the deployed overlay (`FROM mnemory:base`, `COPY mnemory/`,
@@ -131,14 +174,14 @@ build when the version tag is already published (use `rebuild=true` to force), a
 
 To reproduce production from this branch:
 ```
-git checkout v1.15.1 && git apply deploy/deployed-vs-v1.15.1.diff   # reproduces the v1.15.1-era state
+git checkout v1.17.0 && git apply deploy/deployed-vs-v1.17.0.diff   # reproduces the deployed tree
 # or simply: git checkout mn-deployed   (the branch *is* the current base + delta)
 ```
 
 Manual build/publish when the schedule must not wait:
 ```
 gh workflow run mnemory-ghcr.yml --repo magikfly/mnemory --ref mn-deployed \
-  -f rebuild=true -f tag=v1.15.1
+  -f rebuild=true -f tag=v1.17.0
 ```
 
 Upstream CI files never enter a pushed merge: the merge step resets `.github/workflows` to this

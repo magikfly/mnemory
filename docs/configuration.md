@@ -35,7 +35,7 @@ Data is stored in `~/.mnemory/` by default. Override with `DATA_DIR` env var. In
 | `LLM_BASE_URL` | (falls back to `OPENAI_API_BASE`, then `https://api.openai.com/v1`) | OpenAI-compatible API base URL |
 | `LLM_MODEL` | `gpt-5.4-mini` | LLM model for fact extraction and deduplication |
 | `LLM_REASONING_EFFORT` | | Reasoning effort for LLM (none/minimal/low/medium/high). Dropped automatically when the provider rejects it. |
-| `LLM_MAX_TOKENS` | `16384` | Maximum generated tokens per LLM call. Lower it when a self-hosted server rejects requests that exceed the model context length |
+| `LLM_MAX_TOKENS` | `12288` | Maximum generated tokens per LLM call. Lower it when a self-hosted server rejects requests that exceed the model context length. This fork defaults to 12288 rather than upstream's 16384 — see `deploy/DEPLOYED.md` section 6 |
 | `LLM_EXTRA_BODY` | | JSON object with provider-specific request fields sent with every LLM call, e.g. `{"chat_template_kwargs": {"enable_thinking": false}}` for vLLM |
 | `EMBED_MODEL` | `text-embedding-3-small` | Embedding model |
 | `EMBED_BASE_URL` | (falls back to `LLM_BASE_URL`) | Separate base URL for embeddings |
