@@ -77,6 +77,9 @@ def _make_fsck_service(
     config.memory.fsck_llm_concurrency = 4
     config.memory.fsck_max_memories = 0  # No cap by default in tests
     config.memory.fsck_max_llm_calls = 0  # No budget limit by default in tests
+    # FsckService clamps each pass ceiling to the operator's LLM_MAX_TOKENS, so
+    # the mock has to carry a real int or the clamp compares against a MagicMock.
+    config.llm.max_tokens = 16384
     config.embed.model = "text-embedding-3-small"
 
     vector = MagicMock()

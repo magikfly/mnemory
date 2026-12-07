@@ -112,6 +112,17 @@ _DUPLICATE_NEIGHBORS = 5
 _DESTRUCTIVE_ACTIONS = frozenset({"delete"})
 
 
+def _clamped(hard_cap: int, configured: int) -> int:
+    """Keep a per-pass ceiling inside the operator's LLM_MAX_TOKENS bound.
+
+    The ceilings above were tuned empirically and stay the intended values, but
+    LLM_MAX_TOKENS exists precisely so an operator can shrink the generation
+    envelope when a self-hosted server rejects long replies. Honour it: a pass
+    ceiling may go below the configured value, never above it.
+    """
+    return max(1, min(hard_cap, configured))
+
+
 def _apply_priority(issue: "FsckIssue") -> int:
     """Order issues for apply: 0 = writes only, 1 = contains a delete.
 
@@ -2376,7 +2387,7 @@ class FsckService:
             temperature=0.1,
             reasoning_effort=self._reasoning_effort,
             operation="fsck_security",
-            max_tokens=_FSCK_MAX_TOKENS,
+            max_tokens=_clamped(_FSCK_MAX_TOKENS, self._config.llm.max_tokens),
         )
 
         try:
@@ -2696,7 +2707,9 @@ class FsckService:
             temperature=0.1,
             reasoning_effort=self._reasoning_effort,
             operation="fsck_dedup",
-            max_tokens=_FSCK_DEDUP_MAX_TOKENS,
+            max_tokens=_clamped(
+                _FSCK_DEDUP_MAX_TOKENS, self._config.llm.max_tokens
+            ),
         )
 
         parsed = self._parse_llm_json(response, "duplicate check")
@@ -2876,7 +2889,7 @@ class FsckService:
             temperature=0.1,
             reasoning_effort=self._reasoning_effort,
             operation="fsck_content_quality",
-            max_tokens=_FSCK_MAX_TOKENS,
+            max_tokens=_clamped(_FSCK_MAX_TOKENS, self._config.llm.max_tokens),
         )
 
         return self._parse_quality_response(
@@ -2901,7 +2914,9 @@ class FsckService:
             temperature=0.1,
             reasoning_effort=self._reasoning_effort,
             operation="fsck_metadata_normalization",
-            max_tokens=_FSCK_METADATA_MAX_TOKENS,
+            max_tokens=_clamped(
+                _FSCK_METADATA_MAX_TOKENS, self._config.llm.max_tokens
+            ),
         )
 
         parsed = self._parse_llm_json(response, "metadata normalization")

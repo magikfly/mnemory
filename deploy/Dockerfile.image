@@ -35,6 +35,13 @@ RUN pip install --no-cache-dir --no-deps . \
 # Pre-download the BM25 sparse embedding model so containers start without network dependency.
 RUN python -c "from fastembed import SparseTextEmbedding; SparseTextEmbedding(model_name='Qdrant/bm25')"
 
+# Fork deployment value, not a code default: the llama.cpp extractor profile is
+# --ctx-size 65536 --parallel 2 --kv-unified, so 65536 tokens is the whole shared
+# KV pool rather than a per-slot allowance. Two slots generating 16384 each
+# overflow it and force prompt-cache eviction, so this image ships 12288.
+# mnemory/config.py keeps upstream's 16384 for anyone building elsewhere.
+ENV LLM_MAX_TOKENS=12288
+
 ENV DATA_DIR=/data
 RUN mkdir -p /data
 

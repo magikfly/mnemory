@@ -136,8 +136,10 @@ class TestDedupBudgetConfig:
 
 
 class TestStrayTargetTolerance:
-    """2026-10-30: SKIP entries carrying target_id (schema-forced field)
-    must not nuke the whole parse (291 log hits, decided-0-of-N failures)."""
+    """2026-10-30: entries carrying a target_id they should not have must not
+    nuke the whole parse (291 log hits, decided-0-of-N failures). DEDUP_SCHEMA
+    permits null for ADD and SKIP, so these are model disobedience rather than a
+    schema requirement - corrected 2026-12-07."""
 
     def test_skip_with_stray_target_keeps_batch(self):
         from mnemory.prompts import parse_dedup_response

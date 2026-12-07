@@ -143,15 +143,15 @@ class LLMConfig:
     )
     # Upper bound for generated tokens. Self-hosted servers such as vLLM
     # reject requests where prompt + max_tokens exceeds the context length.
-    # LOCAL-PATCH 2026-10-07, re-homed here at the v1.17.0 merge (it was the
-    # hard-coded generate(max_tokens=12288) default in llm.py). The extractor profile
-    # is --ctx-size 65536 --parallel 2 --kv-unified, so 65536 tokens is the whole
-    # shared KV pool, not a per-slot allowance: a long-chat extraction (20k history +
-    # 16384 generation = ~36k) means two slots need ~72k, which exceeds the pool and
-    # forces prompt-cache eviction - the measured 59,602-char truncation. 12288 keeps
-    # headroom for the big-prompt path; fsck and consolidation pass their own ceilings
-    # (6144 / 8192) and are unaffected.
-    max_tokens: int = field(default_factory=lambda: _env_int("LLM_MAX_TOKENS", 12288))
+    # Upstream's default stays in code on purpose. This fork's llama.cpp ceiling
+    # (12288) is a deployment value and lives in deploy/Dockerfile.image, so a
+    # build elsewhere keeps sane behaviour. The reason is deployment-specific: the
+    # extractor profile is --ctx-size 65536 --parallel 2 --kv-unified, where 65536
+    # is the whole shared KV pool rather than a per-slot allowance, so two slots
+    # generating 16384 each overflow it and force prompt-cache eviction (measured:
+    # a 59,602-char truncation). fsck passes per-pass ceilings clamped to this
+    # value via _clamped, so lowering it here lowers those too.
+    max_tokens: int = field(default_factory=lambda: _env_int("LLM_MAX_TOKENS", 16384))
     # Provider-specific request fields, e.g. vLLM chat_template_kwargs.
     extra_body: dict = field(default_factory=lambda: _env_json_object("LLM_EXTRA_BODY"))
 

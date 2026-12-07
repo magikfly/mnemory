@@ -10,7 +10,12 @@ import pytest
 from openai import BadRequestError, OpenAI
 
 from mnemory.config import LLMConfig
-from mnemory.llm import LLMClient, _clean_response, parse_json_response
+from mnemory.llm import (
+    LLMClient,
+    _clean_response,
+    parse_json_response,
+    salvage_json_objects,
+)
 
 # ── _clean_response ──────────────────────────────────────────────────
 
@@ -309,3 +314,31 @@ class TestOpenWeightServers:
         monkeypatch.setenv("LLM_EXTRA_BODY", "[1]")
         with pytest.raises(ValueError, match="LLM_EXTRA_BODY"):
             LLMConfig()
+
+
+# ── salvage_json_objects vs reasoning blocks (fork patch) ───────────
+
+
+class TestSalvageReasoningBlocks:
+    """Salvage must anchor on the real payload, not a key named in reasoning."""
+
+    OPEN = "<thi" + "nk>"
+    CLOSE = "</thi" + "nk>"
+
+    def test_anchors_after_reasoning_not_inside_it(self):
+        # _clean_response only strips a *leading* block, so the decoy inside the
+        # reasoning survives cleanup and used to capture the anchor.
+        reply = (
+            "Sure, thinking."
+            + self.OPEN
+            + ' the schema is "memories": [{"text": "decoy"}]'
+            + self.CLOSE
+            + ' {"memories": [{"text": "real"}'
+        )
+        recovered = salvage_json_objects(reply, "memories")
+        assert [o["text"] for o in recovered] == ["real"]
+
+    def test_plain_truncated_reply_still_recovers(self):
+        reply = '{"memories": [{"text": "a"}, {"text": "b"'
+        recovered = salvage_json_objects(reply, "memories")
+        assert [o["text"] for o in recovered] == ["a"]

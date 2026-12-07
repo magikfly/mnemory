@@ -140,12 +140,14 @@ def test_dedup_parser_accepts_skip_echoing_matched_memory() -> None:
     ]
 
 
-def test_dedup_parser_forgives_add_with_target() -> None:
-    # FORK CONTRACT, diverging from upstream v1.17.0 (issue #24). Upstream keeps a
-    # hard reject here; this fork's DEDUP_SCHEMA requires target_id on every
-    # decision, so rejecting fails the whole batch closed on nearly every ADD
-    # (see LOCAL-PATCH 2026-10-30 in mnemory/prompts.py). The stray target is
-    # dropped and the decision survives.
+def test_dedup_sole_stray_add_falls_back_rather_than_failing_closed() -> None:
+    # FORK CONTRACT (LOCAL-PATCH 2026-12-07), between upstream and the old fork
+    # behaviour. A stray target_id on an ADD is ambiguous, so the decision is
+    # normally deferred to memory.py's dedup_undecided policy (see
+    # test_dedup_stray_target_does_not_cost_the_batch). But when it is the ONLY
+    # decision, deferring would leave the reply entirely undecided and memory.py
+    # fails the whole remember call closed - the 2026-10-30 outage. So the parser
+    # stores it as a plain ADD with no mutation target, and logs the ambiguity.
     # Upstream name: test_dedup_parser_rejects_add_with_target
     _, _, id_mapping = build_dedup_prompt(
         [{"index": 0, "text": "fact", "candidates": [{"id": "m", "text": "c"}]}]
@@ -162,9 +164,49 @@ def test_dedup_parser_forgives_add_with_target() -> None:
         response, id_mapping, [{"text": "fact"}]
     )
     assert decided == {0}
-    assert [(a["action"], a["target_id"], a["text"]) for a in actions] == [
-        ("ADD", None, "fact"),
-    ]
+    assert [(a["action"], a["target_id"]) for a in actions] == [("ADD", None)]
+
+
+def test_dedup_stray_target_does_not_cost_the_batch() -> None:
+    # Why upstream's whole-reply reject was not adopted: one malformed line must
+    # not discard the facts the model did decide. memory.py still fails closed
+    # when nothing at all was decided.
+    _, _, id_mapping = build_dedup_prompt(
+        [
+            {"index": 0, "text": "good", "candidates": []},
+            {
+                "index": 1,
+                "text": "confused",
+                "candidates": [{"id": "m", "text": "existing"}],
+            },
+        ]
+    )
+    response = json.dumps(
+        {
+            "decisions": [
+                {
+                    "fact_index": 0,
+                    "action": "ADD",
+                    "target_id": None,
+                    "text": "good",
+                },
+                {
+                    "fact_index": 1,
+                    "action": "ADD",
+                    "target_id": "0",
+                    "text": "confused",
+                },
+            ]
+        }
+    )
+
+    actions, decided = parse_dedup_response(
+        response,
+        id_mapping,
+        [{"text": "good"}, {"text": "confused"}],
+    )
+    assert decided == {0}
+    assert [(a["action"], a["text"]) for a in actions] == [("ADD", "good")]
 
 
 def test_dedup_parser_rejects_invalid_field_types() -> None:

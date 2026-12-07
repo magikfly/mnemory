@@ -3939,6 +3939,10 @@ def parse_dedup_response(
     results = []
     decided_indices: set[int] = set()
     mutation_targets: set[str] = set()
+    # LOCAL-PATCH 2026-12-07: ADD entries that named a memory they should not
+    # have. Held back so the operator's dedup_undecided policy can handle them,
+    # unless holding them all back would leave the reply entirely undecided.
+    deferred_adds: list[tuple[int, dict[str, Any]]] = []
 
     for entry in raw_decisions:
         if not isinstance(entry, dict):
@@ -4001,18 +4005,35 @@ def parse_dedup_response(
                     action,
                 )
 
-        if action in ("ADD", "SKIP") and raw_target is not None:
-            # LOCAL-PATCH 2026-10-30, kept at the v1.17.0 merge. DEDUP_SCHEMA
-            # *requires* target_id on every decision and the 4B extractor fills it
-            # with the candidate id on SKIP despite the prompt. Upstream v1.17.0
-            # forgives SKIP but still returns [], set() for ADD-with-target: one
-            # stray field nukes the entire dedup parse and the remember batch fails
-            # closed (291 log hits, the dominant dedup failure). The target is
-            # meaningless for ADD/SKIP, so drop it and keep the decision.
+        defer_this_add = False
+        if action == "SKIP" and raw_target is not None:
+            # LOCAL-PATCH 2026-10-30: SKIP mutates nothing, so a candidate id the
+            # model echoes back is informational. Drop the id, keep the decision.
             if not silent:
-                logger.info(
-                    "%s action carried stray target_id; ignoring", action
+                logger.info("SKIP action carried stray target_id; ignoring")
+            raw_target = None
+        elif action == "ADD" and raw_target is not None:
+            # LOCAL-PATCH 2026-12-07 (v1.17.0 post-merge review). DEDUP_SCHEMA
+            # lists target_id as required but types it [string, null], and its
+            # description prescribes null for ADD - so a schema-conforming reply
+            # never lands here, only a model that disobeys does (measured 291 hits
+            # in a week on the 4B extractor). Upstream v1.17.0 returns [], set()
+            # for the whole reply in that case; memory.py then raises because
+            # nothing was decided, so one confused line costs every fact in the
+            # batch. Accepting it silently is also wrong: an ADD naming an
+            # existing memory is ambiguous, the model may have meant UPDATE or
+            # CONFIRM. Reject this decision only, leave the fact out of
+            # decided_indices, and let memory.py's dedup_undecided policy
+            # (default add) handle it. If every decision in the reply is malformed
+            # this way they are stored as plain ADDs instead, so this field alone
+            # can never fail the batch closed.
+            if not silent:
+                logger.warning(
+                    "ADD decision for fact %d carried target_id;"
+                    " deferring it to the undecided policy",
+                    fact_index,
                 )
+            defer_this_add = True
             raw_target = None
 
         # Map target_id back to real UUID
@@ -4064,8 +4085,27 @@ def parse_dedup_response(
         # When present, this overrides the pipeline-level role.
         if "role" in fact:
             action_dict["role"] = fact["role"]
-        results.append(action_dict)
-        decided_indices.add(fact_index)
+        if defer_this_add:
+            deferred_adds.append((fact_index, action_dict))
+        else:
+            results.append(action_dict)
+            decided_indices.add(fact_index)
+
+    if not results and deferred_adds:
+        # Every decision in the reply was a stray-target ADD. Storing them as
+        # plain ADDs is still better than failing the remember call closed:
+        # memory.py raises when nothing at all is decided, and that fail-closed
+        # path is exactly the 2026-10-30 outage (291 hits) this parser was
+        # loosened for. The ambiguity is logged rather than hidden.
+        if not silent:
+            logger.warning(
+                "All %d dedup decisions were stray-target ADDs; storing"
+                " them as plain ADDs rather than failing closed",
+                len(deferred_adds),
+            )
+        for fact_index, action_dict in deferred_adds:
+            results.append(action_dict)
+            decided_indices.add(fact_index)
 
     return results, decided_indices
 

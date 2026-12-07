@@ -48,9 +48,10 @@ class LLMClient:
         *,
         json_schema: dict[str, Any] | None = None,
         temperature: float | None = None,
-        # LOCAL-PATCH ceiling (16384 -> 12288 for the llama.cpp extractor) lives in
-        # config.py since the v1.17.0 merge: upstream resolves None to config.max_tokens
-        # and every caller now passes that value explicitly.
+        # The fork's llama.cpp ceiling (16384 -> 12288) is a deployment value, set
+        # in deploy/Dockerfile.image rather than in code. None resolves to
+        # config.max_tokens below; callers with a per-pass ceiling (fsck) pass it
+        # explicitly, clamped to that same configured value.
         max_tokens: int | None = None,
         reasoning_effort: str | None = None,
         operation: str = "unknown",
@@ -414,6 +415,13 @@ def salvage_json_objects(text: str, key: str = "memories") -> list[dict[str, Any
     trailing fragment. Returns None when nothing is recoverable.
     """
     cleaned = _clean_response(text)
+    # LOCAL-PATCH 2026-12-07: _clean_response only strips a *leading* reasoning
+    # block, so when a reply puts prose before its reasoning the anchor below can
+    # match a key named inside that block. Work on the tail after the last one,
+    # the way the non-salvage parse path already does.
+    reasoning_close = "</thi" + "nk>"
+    if reasoning_close in cleaned:
+        cleaned = cleaned.rsplit(reasoning_close, 1)[-1]
     anchor = cleaned.find(f'"{key}"')
     start = cleaned.find("[", anchor + 1) if anchor != -1 else -1
     if start == -1:
