@@ -47,6 +47,17 @@ def _env_int_or_none(key: str, default: int | None = None) -> int | None:
     return int(raw)
 
 
+def _env_json_object(key: str) -> dict:
+    """Parse an env var as a JSON object, treating empty as {}."""
+    raw = os.environ.get(key, "")
+    if not raw:
+        return {}
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError(f"{key} must be a JSON object")
+    return value
+
+
 def _env_float(key: str, default: float) -> float:
     return float(os.environ.get(key, str(default)))
 
@@ -130,9 +141,37 @@ class LLMConfig:
     reasoning_effort: str | None = field(
         default_factory=lambda: _env("LLM_REASONING_EFFORT") or None
     )
+    # Upper bound for generated tokens. Self-hosted servers such as vLLM
+    # reject requests where prompt + max_tokens exceeds the context length.
+    # LOCAL-PATCH 2026-10-07, re-homed here at the v1.17.0 merge (it was the
+    # hard-coded generate(max_tokens=12288) default in llm.py). The extractor profile
+    # is --ctx-size 65536 --parallel 2 --kv-unified, so 65536 tokens is the whole
+    # shared KV pool, not a per-slot allowance: a long-chat extraction (20k history +
+    # 16384 generation = ~36k) means two slots need ~72k, which exceeds the pool and
+    # forces prompt-cache eviction - the measured 59,602-char truncation. 12288 keeps
+    # headroom for the big-prompt path; fsck and consolidation pass their own ceilings
+    # (6144 / 8192) and are unaffected.
+    max_tokens: int = field(default_factory=lambda: _env_int("LLM_MAX_TOKENS", 12288))
+    # Provider-specific request fields, e.g. vLLM chat_template_kwargs.
+    extra_body: dict = field(default_factory=lambda: _env_json_object("LLM_EXTRA_BODY"))
 
     def __post_init__(self) -> None:
         from mnemory.inference import managed_endpoint, token_supplier
+
+        reserved = {
+            "model",
+            "messages",
+            "temperature",
+            "max_tokens",
+            "max_completion_tokens",
+            "response_format",
+            "reasoning_effort",
+        } & set(self.extra_body)
+        if reserved:
+            raise ValueError(
+                f"LLM_EXTRA_BODY must not set {sorted(reserved)}; "
+                "use the dedicated settings instead"
+            )
 
         endpoint = managed_endpoint()
         if endpoint:

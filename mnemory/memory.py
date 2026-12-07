@@ -556,6 +556,8 @@ class MemoryService:
                     api_key=config.llm.api_key,
                     temperature=config.llm.temperature,
                     reasoning_effort=config.memory.find_reasoning_effort,
+                    max_tokens=config.llm.max_tokens,
+                    extra_body=config.llm.extra_body,
                 )
             )
         elif config.memory.find_reasoning_effort != config.llm.reasoning_effort:
@@ -568,6 +570,8 @@ class MemoryService:
                     api_key=config.llm.api_key,
                     temperature=config.llm.temperature,
                     reasoning_effort=config.memory.find_reasoning_effort,
+                    max_tokens=config.llm.max_tokens,
+                    extra_body=config.llm.extra_body,
                 )
             )
         else:
