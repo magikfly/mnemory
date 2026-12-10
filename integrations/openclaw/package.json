@@ -1,18 +1,18 @@
 {
   "name": "@fpytloun/openclaw-mnemory",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "OpenClaw plugin for mnemory — long-term semantic memory with auto-recall/capture and explicit tools",
   "type": "module",
   "license": "MIT",
   "author": "Filip Pytloun <filip@pytloun.cz>",
   "repository": {
     "type": "git",
-    "url": "https://github.com/fpytloun/mnemory.git",
+    "url": "https://github.com/cognisrun/mnemory.git",
     "directory": "integrations/openclaw"
   },
-  "homepage": "https://github.com/fpytloun/mnemory/tree/main/integrations/openclaw",
+  "homepage": "https://github.com/cognisrun/mnemory/tree/main/integrations/openclaw",
   "bugs": {
-    "url": "https://github.com/fpytloun/mnemory/issues"
+    "url": "https://github.com/cognisrun/mnemory/issues"
   },
   "scripts": {
     "build": "esbuild index.ts client.ts config.ts --outdir=dist --platform=node --format=esm",
