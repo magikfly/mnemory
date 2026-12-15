@@ -6,9 +6,13 @@ Branch `mn-deployed` is an upstream release tag plus the local delta that goes i
 schedules from the default branch — and the workflow then checks *this* branch out explicitly
 with `ref: mn-deployed` and pushes its upstream-merge commits back here. So `main` always shows
 many commits behind: by design, not a missed merge. **Never merge this branch into `main`.** It
-carries upstream's `docker-publish.yml`, which triggers on `push: branches: [main]` and tags
-`ghcr.io/fpytloun/mnemory`; a merge push would try to publish this patched tree into the upstream
-author's package namespace.
+carries upstream's `docker-publish.yml`, which triggers on `push: branches: [main]`. Through
+v1.17.0 it hardcoded the image tag to `ghcr.io/fpytloun/mnemory`, so running it here could only
+fail. From v1.17.1 the tag is `ghcr.io/${{ github.repository }}` - on this fork that resolves to
+**our own** `ghcr.io/magikfly/mnemory`, so a job started from `main` would publish the unpatched
+`main` tree into the package the homeserver pulls from. The thing that prevents it is the strip:
+`main` carries only `mnemory-ghcr.yml`, `npm-publish.yml` and `python-publish.yml`. Keep
+`docker-publish.yml` and `openclaw-test.yml` out of `main` after every workflow change here.
 
 **Scope of this file.** Why each local patch exists, upstream-merge friction, and the build
 procedure — the material that has to travel with the code. Which image, tag or digest is running
