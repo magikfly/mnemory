@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           git config user.name "mnemory-ci"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git remote add upstream https://github.com/fpytloun/mnemory.git
+          git remote add upstream https://github.com/cognisrun/mnemory.git
           git fetch --quiet --tags upstream
           releases() { grep -E '^v[0-9]+(\.[0-9]+)*$'; }
           if [[ -n "$REQUESTED_TAG" ]]; then
