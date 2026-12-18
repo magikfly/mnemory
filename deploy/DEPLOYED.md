@@ -238,14 +238,20 @@ list, and the five new `tests/test_healthcheck.py` cases all pass. `deploy/Docke
 ships no `HEALTHCHECK` on purpose, so `healthcheck.py` is inert here until that changes — it is
 upstream's file, do not "clean it up".
 
-Two things this merge makes explicit. First, the known-failure list is six, not five: the new
-entry is `test_ghcr_workflow_contract::test_ghcr_publication_workflow_contract`, which asserts
-upstream v1.17.1's `ghcr.io/${{ github.repository }}` tag while this branch deliberately keeps the
-older `docker-publish.yml` (the strip works as designed — do not "fix" the test by importing
-upstream's workflow, and do not read the failure as a code conflict). Second, the publish gate:
-v1.17.1's image tag already existed, so every nightly since 2026-12-10 exited at "already
-published" and code that does not bump the version tag never reached the registry. Shipping
-`4be75b3` required an explicit `rebuild=true -f tag=v1.17.1` dispatch.
+This merge surfaced two things, both fixed in later commits on this branch.
+
+- **A sixth red test appeared, then was resolved.** `test_ghcr_workflow_contract` went red because
+  the merge brought upstream's copy of that test (which asserts the dynamic
+  `ghcr.io/${{ github.repository }}` tag) but the strip left this branch's older `docker-publish.yml`
+  (which pins `ghcr.io/fpytloun/mnemory`). That is the strip working as designed, not a code
+  conflict — the workflow is inert here (fires on push to `main`, and `main` carries no
+  `docker-publish.yml`). Fixed forward by pointing the one assertion at the branch's own kept copy
+  with a `FORK DIVERGENCE` note, so a future merge that lands `github.repository` in *this* branch's
+  workflow fails the test loudly instead of silently. The suite is back to the five known failures.
+- **The publish gate was version-tag-only.** It keyed on `docker manifest inspect $IMAGE:$VERSION`
+  succeeding, so `4be75b3` initially needed a `rebuild=true -f tag=v1.17.1` dispatch. Replaced (see
+  the gate section under Build + deploy) with a revision comparison, which is the general fix for the
+  case that dispatch was a one-off workaround for.
 
 ## Build + deploy
 

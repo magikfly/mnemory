@@ -24,7 +24,18 @@ def test_ghcr_publication_workflow_contract():
     assert r"^v[0-9]+\.[0-9]+\.[0-9]+$" in workflow
     assert "git merge-base --is-ancestor" in workflow
     assert "linux/amd64,linux/arm64" in workflow
-    assert "ghcr.io/${{ github.repository }}:${{ steps.image.outputs.tag }}" in workflow
+    # FORK DIVERGENCE - keep, do not "fix" to github.repository. The nightly
+    # merge step (deploy/DEPLOYED.md header) resets .github/workflows to this
+    # branch's own copy, so mn-deployed carries the pre-v1.17.1 docker-publish.yml
+    # that pins ghcr.io/fpytloun/mnemory, while upstream's test (which is NOT
+    # stripped) asserts the dynamic github.repository. This workflow is inert on
+    # the fork: it fires on push to main (this is not main) and on release
+    # (GitHub runs the default branch's copy, and main carries only
+    # mnemory/npm/python-publish - docker-publish is stripped out). The image the
+    # homeserver pulls is built by mnemory-ghcr.yml, not here. If a future
+    # upstream merge lands github.repository in THIS branch's docker-publish.yml,
+    # this assertion fails on purpose - re-read the strip note before adopting it.
+    assert "ghcr.io/fpytloun/mnemory:${{ steps.image.outputs.tag }}" in workflow
     assert (
         "org.opencontainers.image.source=https://github.com/${{ github.repository }}"
         in workflow
