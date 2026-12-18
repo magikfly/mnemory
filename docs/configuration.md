@@ -328,3 +328,7 @@ When `MGMT_PORT` is set and differs from `MCP_PORT`:
 When `MGMT_PORT` is not set (default):
 - `/health` and `/metrics` are on the main port with standard auth
 - Kubernetes probes and Prometheus must send a valid API key
+
+The Docker image health check follows the same rule: it probes `/health` on
+`MGMT_PORT` when set, otherwise on `MCP_PORT`. With authentication enabled,
+set `MGMT_PORT` so the container health check can pass.

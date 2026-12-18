@@ -28,8 +28,8 @@ RUN mkdir -p /data
 
 EXPOSE 8050
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8050/health')" || exit 1
+# Health check: probes MGMT_PORT when set (no auth), otherwise MCP_PORT.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+    CMD ["python", "-m", "mnemory.healthcheck"]
 
 CMD ["mnemory"]
