@@ -23,21 +23,28 @@ releases stale while telling the reader to update it.
 
 ## Current delta
 
-- Base: upstream tag `v1.17.0` (merged 2026-12-07 as `4fc2b99`). Bases v1.15.1 / v1.15.2 /
-  v1.15.3 / v1.16.0 remain ancestors of this branch.
-- Delta vs `v1.17.0`, `mnemory/` only — **15 files, 3201 insertions / 134 deletions**:
+- Base: upstream tag `v1.17.1`, plus `upstream/main` @ `f85cc12` merged on 2026-12-18 (`4be75b3`)
+  so the tree also carries the four commits upstream shipped *after* the tag. Bases v1.17.0 /
+  v1.16.0 / v1.15.x remain ancestors of this branch.
+- Delta vs `v1.17.1`, `mnemory/` only — **16 files, 3246 insertions / 134 deletions**:
   `api/fsck.py`, `api/memories.py`, `api/schemas.py`, `categories.py`, `config.py`,
   `consolidation.py`, `fsck.py`, `llm.py`, `logsink.py`, `maintenance.py`, `memory.py`,
-  `output_guards.py`, `prompts.py`, `server.py`, `storage/vector.py`.
-- Whole-branch delta including `deploy/`, `docs/`, `tests/` and `benchmarks/`: 56 files,
-  ~18.9k insertions / 160 deletions. Re-measure both with `git diff --stat v1.17.0..mn-deployed`.
-- **Authoritative diff: `deploy/deployed-vs-v1.17.0.diff`** (~4400 lines) — applies clean on a
-  pristine `v1.17.0` checkout and the result is byte-identical by md5 across all 61 files under
-  `mnemory/`. Last regenerated and re-proven 2026-12-07 at `a373eeb`. After any delta change,
-  regenerate with `git diff v1.17.0..HEAD -- mnemory/` and re-run that md5 walk before trusting it.
-- `deploy/deployed-vs-v1.15.1.diff`, `deploy/deployed-vs-v1.15.0.diff` and
-  `deploy/local-patches.diff` are **historical** — they describe pre-merge trees and will not
-  apply to the current base.
+  `output_guards.py`, `prompts.py`, `server.py`, `storage/vector.py` — plus `healthcheck.py`,
+  which is upstream's (§8), not ours.
+- Fork-only delta, vs `upstream/main` (`f85cc12`) — **15 files, 3201 insertions / 134 deletions**:
+  the list above without `healthcheck.py`. Quote this number when the question is what *we*
+  change rather than what the tree contains.
+- Whole-branch delta including `deploy/`, `docs/`, `tests/` and `benchmarks/`, vs `v1.17.1`: 67
+  files, ~19.0k insertions / 208 deletions. Re-measure both with
+  `git diff --stat v1.17.1..mn-deployed`.
+- **Authoritative diff: `deploy/deployed-vs-v1.17.1.diff`** (~4450 lines) — applies clean on a
+  pristine `v1.17.1` checkout (`git apply -p1`: 9 whitespace warnings, no rejects) and the result
+  is byte-identical by md5 across all 62 files under `mnemory/`. Last regenerated and re-proven
+  2026-12-18 at `4be75b3`. After any delta change, regenerate with
+  `git diff v1.17.1..HEAD -- mnemory/` and re-run that md5 walk before trusting it.
+- `deploy/deployed-vs-v1.17.0.diff`, `deploy/deployed-vs-v1.15.1.diff`,
+  `deploy/deployed-vs-v1.15.0.diff` and `deploy/local-patches.diff` are **historical** — they
+  describe earlier bases and will not apply to the current one.
 
 ## What each patch does
 
@@ -77,7 +84,7 @@ sites now also log `skipped=` / `superseded=` — `apply_check` returns them and
 swallowed them, which is how 71 stuck rows stayed invisible.
 
 ### 4. Write-time noise guards (`output_guards.py`, `categories.py`, `api/`)
-`output_guards.py` (new, 485 lines) refuses junk at extraction: meta-observations ("user was
+`output_guards.py` (new, 896 lines) refuses junk at extraction: meta-observations ("user was
 reminded to…"), greeting narration, meta-indexicals, date echoes, quote fragments, speech-act
 laundering across roles, and ASCII/typographic punctuation blind spots. `categories.py` tolerates
 invented categories the small model emits instead of dropping the whole fact. Log-only by default;
@@ -218,6 +225,28 @@ the same FAILED list as §6 plus three new tests. `deploy/deployed-vs-v1.17.0.di
 re-proven byte-identical across all 61 files under `mnemory/`. `ruff check` on the touched files
 reports the same four findings as its own baseline; no new lint debt.
 
+### 8. Upstream merge — 2026-12-18 (commit `4be75b3`)
+
+Upstream shipped four commits after the `v1.17.1` tag: `5516978` (image health check now probes
+`MGMT_PORT`/`MCP_PORT` through a new `mnemory/healthcheck.py`, issue #27), `33724a1` (docs point
+at the public Cognis images), `bc48ee5` (npm plugin patch bumps) and the PR #28 merge `f85cc12`.
+Merged as an ordinary `git merge --no-ff upstream/main`: no conflicts, only an auto-merge of
+`docs/configuration.md`, and nothing under `.github/workflows` — so the strip-before-push step
+described below did not apply. Qualification in the OpenTerminal container: `6 failed, 2025
+passed, 20 skipped, 80 deselected`; the pre-merge tree in the same container gave the same FAILED
+list, and the five new `tests/test_healthcheck.py` cases all pass. `deploy/Dockerfile.image` still
+ships no `HEALTHCHECK` on purpose, so `healthcheck.py` is inert here until that changes — it is
+upstream's file, do not "clean it up".
+
+Two things this merge makes explicit. First, the known-failure list is six, not five: the new
+entry is `test_ghcr_workflow_contract::test_ghcr_publication_workflow_contract`, which asserts
+upstream v1.17.1's `ghcr.io/${{ github.repository }}` tag while this branch deliberately keeps the
+older `docker-publish.yml` (the strip works as designed — do not "fix" the test by importing
+upstream's workflow, and do not read the failure as a code conflict). Second, the publish gate:
+v1.17.1's image tag already existed, so every nightly since 2026-12-10 exited at "already
+published" and code that does not bump the version tag never reached the registry. Shipping
+`4be75b3` required an explicit `rebuild=true -f tag=v1.17.1` dispatch.
+
 ## Build + deploy
 
 `deploy/Dockerfile` is the deployed overlay (`FROM mnemory:base`, `COPY mnemory/`,
@@ -228,15 +257,20 @@ build when the version tag is already published (use `rebuild=true` to force), a
 
 To reproduce production from this branch:
 ```
-git checkout v1.17.0 && git apply deploy/deployed-vs-v1.17.0.diff   # reproduces the deployed tree
+git checkout v1.17.1 && git apply deploy/deployed-vs-v1.17.1.diff   # reproduces the deployed tree
 # or simply: git checkout mn-deployed   (the branch *is* the current base + delta)
 ```
 
 Manual build/publish when the schedule must not wait:
 ```
 gh workflow run mnemory-ghcr.yml --repo magikfly/mnemory --ref mn-deployed \
-  -f rebuild=true -f tag=v1.17.0
+  -f rebuild=true -f tag=v1.17.1
 ```
+
+The `rebuild=true` matters even with no new upstream tag: the "already published" gate keys off
+the version tag, so a code change that leaves `pyproject.toml` at the same version is skipped by
+both nightly slots until someone dispatches with it (measured 2026-12-18: every run since
+2026-12-10 exited at that gate, including two commits that were never published).
 
 Upstream CI files never enter a pushed merge: the merge step resets `.github/workflows` to this
 branch's own state before committing (since 2026-11-16). Why, measured: GitHub rejects a push whose
