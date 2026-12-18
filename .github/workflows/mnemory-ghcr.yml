@@ -13,8 +13,10 @@ on:
     # measured 2026-10-27), so every published image waited a full day.
     # Worst observed lag (+4h59m) puts 18:30 at ~23:30 UTC and 20:30 at
     # ~01:30 UTC, both still ahead of the poll. A duplicated run costs ~15s:
-    # the "already published" gate exits without building. Do not move
-    # either slot toward the poll - the lag is GitHub-side and unbounded.
+    # the "already published" gate exits without building, because the
+    # published image's revision label still matches an unchanged branch tip.
+    # Do not move either slot toward the poll - the lag is GitHub-side and
+    # unbounded.
     - cron: "30 18 * * *"
     - cron: "30 20 * * *"
   workflow_dispatch:
@@ -134,17 +136,97 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Skip if this release is already published
+      - name: Skip only if the published image is this exact commit
+        # Two conditions must both hold to skip: the release tag exists in the
+        # registry AND the image behind it was built from the current branch tip.
+        # The tag check alone is not enough. Since a new upstream release always
+        # brings a new tag name, releases have always been built automatically
+        # (verified: run 48499153856 on 2026-12-10 merged v1.17.1 and published it
+        # with no manual dispatch). What the tag-only gate DID suppress is
+        # fork-side work between two upstream releases - it leaves
+        # pyproject.toml's version alone, so the tag still "exists" and every
+        # nightly exited. That is how the 2026-12-15 commits sat unpublished for
+        # three days behind an image built from eb2c7ed.
+        #
+        # The revision is read from the published manifest's image config label
+        # org.opencontainers.image.revision, which this workflow itself sets.
+        # Two anonymous registry GETs instead of a pull: the image is ~600 MB and
+        # nothing here needs its contents.
+        #
+        # Symptom of this probe breaking: the gate starts rebuilding every
+        # nightly. It fails open on purpose - a wasted build is cheaper than a
+        # silently stale deploy - so check here first if that happens.
         id: published
         env:
           FORCE_REBUILD: ${{ inputs.rebuild }}
+          VERSION: ${{ steps.upstream.outputs.version }}
+          HEAD_SHA: ${{ steps.upstream.outputs.sha }}
         shell: bash
         run: |
-          if [[ "$FORCE_REBUILD" != "true" ]] && docker manifest inspect "$IMAGE:${{ steps.upstream.outputs.version }}" >/dev/null 2>&1; then
+          set -uo pipefail
+          TAG="$IMAGE:$VERSION"
+          # GHCR requires the repository path in lowercase.
+          REPO="${IMAGE#ghcr.io/}"
+          REPO="${REPO,,}"
+          MAN_ACCEPT="application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json"
+
+          if [[ "$FORCE_REBUILD" == "true" ]]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "rebuild requested; publishing $TAG regardless."
+            exit 0
+          fi
+
+          # Anonymous pull token for the public package (the registry
+          # unauthenticated endpoints return 401 without this bearer).
+          TOK=$(curl -s "https://ghcr.io/token?service=ghcr.io&scope=repository:$REPO:pull" | jq -r .token)
+          if [[ -z "$TOK" || "$TOK" == "null" ]]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Publish gate probe inconclusive::GHCR token exchange failed; building."
+            exit 0
+          fi
+          AUTH="Authorization: Bearer $TOK"
+
+          MANIFEST=$(curl -sS -f -H "$AUTH" -H "Accept: $MAN_ACCEPT" "https://ghcr.io/v2/$REPO/manifests/$VERSION") || {
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "No manifest for $TAG yet - building this release."
+            exit 0
+          }
+
+          # This image is single-platform (linux/amd64, provenance false) so the
+          # manifest is already an image manifest. Follow an index/list to the
+          # amd64 entry defensively in case that ever changes.
+          if printf '%s' "$MANIFEST" | jq -er '.mediaType // ""' | grep -qE 'index|list'; then
+            DIG=$(printf '%s' "$MANIFEST" \
+              | jq -r '[.manifests[] | select(.platform.architecture=="amd64" and .platform.os=="linux")][0].digest // .manifests[0].digest // empty')
+            [[ -n "$DIG" ]] && MANIFEST=$(curl -sS -f -H "$AUTH" -H "Accept: $MAN_ACCEPT" "https://ghcr.io/v2/$REPO/manifests/$DIG")
+          fi
+
+          CONFIG=$(printf '%s' "$MANIFEST" | jq -r '.config.digest // empty')
+          if [[ -z "$CONFIG" ]]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Publish gate probe inconclusive::$TAG manifest has no image config digest; building."
+            exit 0
+          fi
+
+          # -L is REQUIRED: GHCR serves blobs via a 307 to a CDN. Without it the
+          # body is empty and the label reads as missing (measured here 2026-12-18).
+          BUILT_REV=$(curl -sSL -f -H "$AUTH" "https://ghcr.io/v2/$REPO/blobs/$CONFIG" \
+            | jq -r '.config.Labels["org.opencontainers.image.revision"] // empty')
+          if [[ -z "$BUILT_REV" ]]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Publish gate probe inconclusive::No revision label readable from $TAG (config $CONFIG); building."
+            exit 0
+          fi
+
+          # Both are full 40-char SHAs from git rev-parse, so equality is the
+          # real test; the prefix branches only matter if one side is ever
+          # truncated, and cover either direction.
+          if [[ "$BUILT_REV" == "$HEAD_SHA" || "$BUILT_REV" == "$HEAD_SHA"* || "$HEAD_SHA" == "$BUILT_REV"* ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "$IMAGE:${{ steps.upstream.outputs.version }} already exists."
+            echo "$TAG was built from $HEAD_SHA, the current branch tip; nothing new to publish."
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "$TAG was built from $BUILT_REV but mn-deployed is at $HEAD_SHA - rebuilding."
           fi
 
       - name: Set up Docker Buildx
