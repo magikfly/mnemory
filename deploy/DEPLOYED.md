@@ -251,9 +251,21 @@ published" and code that does not bump the version tag never reached the registr
 
 `deploy/Dockerfile` is the deployed overlay (`FROM mnemory:base`, `COPY mnemory/`,
 `pip install --no-deps .`). The GHCR image is built by `.github/workflows/mnemory-ghcr.yml` on
-branch `mn-deployed`: it merges the newest upstream tag if it is not already an ancestor, skips the
-build when the version tag is already published (use `rebuild=true` to force), and publishes
-`latest` + the version tag. Watchtower recreates the container on a newer `latest` digest. Scheduled at 18:30 and 20:30 UTC (two slots because GitHub delivers `schedule` events to this account up to ~5h late — measured 2026-10-21..27 and written into the workflow comments); both land before the 04:00 Europe/Amsterdam Watchtower poll, which reads `:latest` at 03:00 UTC.
+branch `mn-deployed`: it merges the newest upstream tag if it is not already an ancestor, then
+builds and publishes `latest` + the version tag **unless** the published image for that version was
+already built from the current branch tip (the gate reads
+`org.opencontainers.image.revision` off the published manifest's config blob and compares it to
+`git rev-parse HEAD`; `rebuild=true` overrides it). Watchtower recreates the container on a newer
+`latest` digest. Scheduled at 18:30 and 20:30 UTC (two slots because GitHub delivers `schedule`
+events to this account up to ~5h late — measured 2026-10-21..27 and written into the workflow
+comments); both land before the 04:00 Europe/Amsterdam Watchtower poll, which reads `:latest` at
+03:00 UTC.
+
+**Both workflow copies carry the gate.** A `schedule` run executes the step logic from the default
+branch's copy (`main`), *then* checks out `mn-deployed`; a `workflow_dispatch --ref mn-deployed`
+runs this branch's copy directly. So `main`'s and `mn-deployed`'s `mnemory-ghcr.yml` must stay
+byte-identical or the nightly and the manual path evaluate different rules. They are identical as
+of this commit; re-check with `git diff fork/main:…ghcr.yml fork/mn-deployed:…ghcr.yml`.
 
 To reproduce production from this branch:
 ```
@@ -267,10 +279,27 @@ gh workflow run mnemory-ghcr.yml --repo magikfly/mnemory --ref mn-deployed \
   -f rebuild=true -f tag=v1.17.1
 ```
 
-The `rebuild=true` matters even with no new upstream tag: the "already published" gate keys off
-the version tag, so a code change that leaves `pyproject.toml` at the same version is skipped by
-both nightly slots until someone dispatches with it (measured 2026-12-18: every run since
-2026-12-10 exited at that gate, including two commits that were never published).
+### The publish gate, and why it reads the revision (2026-12-18)
+
+The gate used to skip on `docker manifest inspect $IMAGE:$VERSION` succeeding — i.e. keyed on the
+upstream **version tag** alone. That was correct for the case it was written for (a new upstream
+release always brings a new tag name, so releases were never actually missed — run `48499153856`
+merged and published v1.17.1 on 2026-12-10 with no manual dispatch). But it silently swallowed the
+other case: a **fork-side** commit between two upstream releases leaves `pyproject.toml` at the same
+version, the tag still "exists", and every nightly exited without building. That is exactly how the
+2026-12-15 commits sat unpublished for three days behind an image built from `eb2c7ed`.
+
+Now it skips only when the published image for `$VERSION` was built from the current branch tip.
+`rebuild=true` still forces a build. The probe is two anonymous registry GETs (token exchange +
+manifest + config blob), not a pull — the image is ~600 MB and nothing here needs its contents.
+Two failure modes cost you nothing but a wasted build and are worth knowing:
+- **`curl -L` is mandatory.** GHCR answers a blob GET with a 307 to a CDN; without `-L` the body is
+  empty and the revision reads as missing. Caught here 2026-12-18 — the first cut of this gate
+  rebuilt every nightly until `-L` was added.
+- The probe **fails open**: any inconclusive read (token fails, no manifest, no config digest, no
+  revision label) sets `skip=false` and emits a `::warning`. A redundant build is cheap; a silently
+  stale deploy is not. If it ever rebuilds every night with a warning, the probe — not the code — is
+  the thing to fix.
 
 Upstream CI files never enter a pushed merge: the merge step resets `.github/workflows` to this
 branch's own state before committing (since 2026-11-16). Why, measured: GitHub rejects a push whose
