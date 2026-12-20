@@ -52,7 +52,7 @@ docker run -d \
   -e S3_SECRET_KEY=secret \
   -e MCP_API_KEYS='{"your-api-key": "your-username"}' \
   -v mnemory-data:/data \
-  ghcr.io/cognisrun/mnemory:v1.17.1
+  ghcr.io/cognisrun/mnemory:v1.17.2
 ```
 
 ### Docker Build
@@ -67,7 +67,7 @@ docker buildx build --platform linux/amd64,linux/arm64 --push -t ghcr.io/cognisr
 
 GitHub Actions publishes `latest` from `main` and `vX.Y.Z` for published,
 non-prerelease server releases. No registry login is required. To pull a
-specific release, run `docker pull ghcr.io/cognisrun/mnemory:v1.17.1`.
+specific release, run `docker pull ghcr.io/cognisrun/mnemory:v1.17.2`.
 
 ## Authentication
 

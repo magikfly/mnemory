@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.17.2] — 2026-12-20
+
+### Fixed
+
+- The Docker image health check now probes `/health` on `MGMT_PORT` when it
+  is set and on `MCP_PORT` otherwise, so containers with authentication and
+  a management port report healthy (#27).
+
 ## [1.17.1] — 2026-12-10
 
 ### Changed
